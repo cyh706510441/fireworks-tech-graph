@@ -87,13 +87,37 @@ python3 ./scripts/generate-from-template.py architecture ./output/arch.svg '{"ti
 1. **Classify** the diagram type (see Diagram Types below)
 2. **Extract structure** — identify layers, nodes, edges, flows, and semantic groups from user description
 3. **Plan layout** — apply the layout rules for the diagram type
-4. **Load style reference** — always load `references/style-1-flat-icon.md` unless user specifies another; load the matching `references/style-N.md` for exact color tokens and SVG patterns
-5. **Map nodes to shapes** — use Shape Vocabulary below
-6. **Check icon needs** — load `references/icons.md` for known products
-7. **Write SVG** with adaptive strategy (see SVG Generation Strategy below)
-8. **Validate**: Run `rsvg-convert file.svg -o /dev/null 2>&1` to check syntax
-9. **Export PNG**: `rsvg-convert -w 1920 file.svg -o file.png`
-10. **Report** the generated file paths
+4. **Build node registry** — for every node, record its exact coordinates (x, y, width, height or polygon points) and compute its 4 anchor points (top, right, bottom, left) using the Anchor Point Formulas in Shape Vocabulary below
+5. **Build connection table** — for every edge, record source node + anchor side, target node + anchor side, and path type (straight / L-shaped / Z-shaped). Compute exact start and end coordinates from the node registry. Account for marker offset (subtract ~5px from endpoint toward target edge)
+6. **Load style reference** — always load `references/style-1-flat-icon.md` unless user specifies another; load the matching `references/style-N.md` for exact color tokens and SVG patterns
+7. **Map nodes to shapes** — use Shape Vocabulary below
+8. **Check icon needs** — load `references/icons.md` for known products
+9. **Write SVG** with adaptive strategy (see SVG Generation Strategy below), using exact coordinates from the node registry and connection table
+10. **Validate**: Run `rsvg-convert file.svg -o /dev/null 2>&1` to check syntax
+11. **Export PNG**: `rsvg-convert -w 1920 file.svg -o file.png`
+12. **Report** the generated file paths
+
+### Node Registry & Connection Table Example
+
+Before writing SVG, build these tables to ensure all coordinates are consistent:
+
+**Node Registry**:
+| ID | Shape | Geometry | Top | Right | Bottom | Left |
+|----|-------|----------|-----|-------|--------|------|
+| A | rounded-rect | x=440 y=60 w=320 h=50 | (600,60) | (760,85) | (600,110) | (440,85) |
+| B | rect | x=470 y=145 w=260 h=45 | (600,145) | (730,167) | (600,190) | (470,167) |
+| C | diamond | 600,220 720,270 600,320 480,270 | (600,220) | (720,270) | (600,320) | (480,270) |
+| D | rect | x=50 y=420 w=180 h=40 | (140,420) | (230,440) | (140,460) | (50,440) |
+
+**Connection Table**:
+| From | Anchor | To | Anchor | Path Type | SVG Coordinates |
+|------|--------|----|--------|-----------|-----------------|
+| A | bottom | B | top | straight | `line(600,110 → 600,140)` |
+| B | bottom | C | top | straight | `line(600,190 → 600,215)` |
+| C | left | D | top | L-shaped | `path M480,270 L140,270 L140,415` |
+| C | right | E | top | L-shaped | `path M720,270 L900,270 L900,355` |
+
+> **Note**: Connection table end coordinates include ~5px marker offset (e.g., D.top is y=420, but arrow ends at y=415 to account for arrowhead).
 
 ## Diagram Types & Layout Rules
 
@@ -117,6 +141,8 @@ Sequential decision/process steps.
 - Diamond shapes for decisions, rounded rects for processes, parallelograms for I/O
 - Keep node labels short (≤3 words); put detail in sub-labels
 - Align nodes on a grid: x positions snap to 120px intervals, y to 80px
+- Decision diamond branches: arrows MUST originate from the exact vertex coordinates of the diamond (top/right/bottom/left points), NOT from approximate positions
+- When a branch changes direction (e.g., exits diamond horizontally then connects to a node below), use `<path>` with L-shaped orthogonal routing to ensure the arrow visually connects to the target node's edge
 
 ### Agent Architecture Diagram
 Shows how an AI agent reasons, uses tools, and manages memory.
@@ -290,6 +316,36 @@ Map semantic concepts to consistent shapes across all diagram types:
 | External Service | Rect with cloud icon or dashed border | |
 | Data / Artifact | Parallelogram | I/O in flowcharts |
 
+### Anchor Point Formulas
+
+Every node has 4 anchor points where arrows can connect. Always compute them from the node's geometry before writing any arrow SVG:
+
+**Rect / Rounded Rect** `<rect x="X" y="Y" width="W" height="H"/>`:
+- Top: `(X + W/2, Y)`
+- Bottom: `(X + W/2, Y + H)`
+- Left: `(X, Y + H/2)`
+- Right: `(X + W, Y + H/2)`
+
+**Diamond (Decision)** `<polygon points="cx,top rx,cy cx,bottom lx,cy"/>`:
+- Top: `(cx, top)` — the topmost vertex
+- Bottom: `(cx, bottom)` — the bottommost vertex
+- Left: `(lx, cy)` — the leftmost vertex
+- Right: `(rx, cy)` — the rightmost vertex
+
+**Ellipse** `<ellipse cx="CX" cy="CY" rx="RX" ry="RY"/>`:
+- Top: `(CX, CY - RY)`
+- Bottom: `(CX, CY + RY)`
+- Left: `(CX - RX, CY)`
+- Right: `(CX + RX, CY)`
+
+**Circle** `<circle cx="CX" cy="CY" r="R"/>`:
+- Top: `(CX, CY - R)`
+- Bottom: `(CX, CY + R)`
+- Left: `(CX - R, CY)`
+- Right: `(CX + R, CY)`
+
+**Cylinder (Database)**: treat as rect for anchor purposes; use the bounding rect coordinates.
+
 ## Arrow Semantics
 
 Always assign arrow meaning, not just color:
@@ -324,6 +380,26 @@ Always include a **legend** when 2+ arrow types are used.
 - Route around dense node clusters, use different y-offsets for parallel arrows
 - Jump-over arcs (5px radius) for unavoidable crossings
 
+**Arrow Endpoint Rules** (CRITICAL - most common visual bug):
+- Arrow start point MUST exactly equal the source node's anchor point coordinate (computed from Anchor Point Formulas)
+- Arrow end point MUST exactly equal the target node's anchor point coordinate, minus ~5px along the arrow direction (to account for marker `refX` offset, preventing the arrowhead from overlapping the target shape)
+- When source and target are NOT aligned on the same row or column, MUST use `<path>` with orthogonal (L-shaped) segments, NOT `<line>`. A `<line>` between misaligned nodes will create a diagonal that visually misses the target anchor.
+
+**Path Type Selection**:
+- **Straight (same axis)**: source and target share the same x (vertical flow) or y (horizontal flow) → use `<line x1 y1 x2 y2/>`
+- **L-shaped (one turn)**: source and target differ on both axes → use `<path d="M sx,sy L sx,ty L tx,ty"/>` (vertical-first) or `<path d="M sx,sy L tx,sy L tx,ty"/>` (horizontal-first)
+- **Z-shaped (two turns)**: when L-shape would cross other nodes → use `<path d="M sx,sy L sx,mid_y L tx,mid_y L tx,ty"/>` with `mid_y` chosen to route around obstacles
+
+**Example — Diamond left branch to rect below**:
+```
+Diamond: points="600,220 720,270 600,320 480,270" → left anchor = (480, 270)
+Target rect: x=50 y=420 w=180 h=40 → top anchor = (140, 420)
+
+These are NOT aligned on same axis → use L-shaped path (horizontal-first):
+<path d="M 480,270 L 140,270 L 140,415" stroke="..." fill="none" marker-end="url(#arrow)"/>
+                                    ^^^ = 420 - 5px marker offset
+```
+
 **Line Overlap Prevention** (CRITICAL - most common bug on Codex):
 When two arrows must cross each other, ALWAYS use jump-over arcs to prevent visual overlap:
 - Crossing horizontal arrows: add a small semicircle arc (radius 5px, stroke same color as arrow, fill none) that "jumps over" the other line
@@ -335,7 +411,8 @@ When two arrows must cross each other, ALWAYS use jump-over arcs to prevent visu
 1. **Arrow-Component Collision**: Arrows MUST NOT pass through component interiors (route around with orthogonal paths)
 2. **Text Overflow**: All text MUST fit with 8px padding (estimate: `text.length × 7px ≤ shape_width - 16px`)
 3. **Arrow-Text Alignment**: Arrow endpoints MUST connect to shape edges (not floating); all arrow labels MUST have background rects
-4. **Container Discipline**: Prefer arrows entering and leaving section containers through open gaps between components, not through inner component bodies
+4. **Arrow Endpoint Verification**: For every arrow, verify that its start `(x1,y1)` equals a source node anchor coordinate (from the node registry), and its end `(x2,y2)` equals a target node anchor coordinate (±5px for marker offset). If any endpoint is floating in empty space with no node edge at that coordinate, fix it before proceeding.
+5. **Container Discipline**: Prefer arrows entering and leaving section containers through open gaps between components, not through inner component bodies
 
 ## SVG Technical Rules
 
@@ -344,6 +421,7 @@ When two arrows must cross each other, ALWAYS use jump-over arcs to prevent visu
 - `<defs>`: arrow markers, gradients, filters, clip paths
 - Text: minimum 12px, prefer 13-14px labels, 11px sub-labels, 16-18px titles
 - All arrows: `<marker>` with `markerEnd`, sized `markerWidth="10" markerHeight="7"`
+- Marker offset: the default `refX="9"` means the arrowhead tip renders 9px before the path endpoint. To prevent the arrowhead from overlapping the target shape, set the arrow endpoint ~5px before the target node's edge (e.g., if target top edge is at `y=420`, set arrow end `y` to `415`). This offset is already accounted for in the connection table workflow.
 - Drop shadows: `<feDropShadow>` in `<filter>`, apply sparingly (key nodes only)
 - Curved paths: use `M x1,y1 C cx1,cy1 cx2,cy2 x2,y2` cubic bezier for loops/feedback arrows
 - Clip content: use `<clipPath>` if text might overflow a node box
